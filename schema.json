@@ -1,0 +1,237 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "MahjongSoulGameState",
+  "description": "Complete game state extracted from a Mahjong Soul screenshot",
+  "type": "object",
+  "properties": {
+    "match": {
+      "type": "object",
+      "description": "Match metadata",
+      "properties": {
+        "player_count": {
+          "type": "integer",
+          "enum": [3, 4],
+          "description": "Number of players (3 or 4)"
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["east", "south"],
+          "description": "East-only or East+South"
+        },
+        "room": {
+          "type": ["string", "null"],
+          "description": "Room name if visible (e.g. Silver, Gold, Jade, Throne)"
+        }
+      },
+      "required": ["player_count", "mode"]
+    },
+    "round": {
+      "type": "object",
+      "description": "Current round state",
+      "properties": {
+        "wind": {
+          "type": "string",
+          "enum": ["east", "south", "west", "north"],
+          "description": "Round wind"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4,
+          "description": "Round number within the wind"
+        },
+        "repeat": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Honba/repeat counter"
+        },
+        "riichi_bets": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of unclaimed riichi bet sticks on the table"
+        },
+        "tiles_remaining": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "description": "Tiles remaining in the wall"
+        },
+        "turn": {
+          "type": ["integer", "null"],
+          "description": "Current turn number if visible"
+        }
+      },
+      "required": ["wind", "number"]
+    },
+    "dora_indicators": {
+      "type": "array",
+      "description": "Visible dora indicator tiles (not the actual dora, but the indicators)",
+      "items": { "$ref": "#/$defs/tile" }
+    },
+    "players": {
+      "type": "array",
+      "description": "Players in seat order. Index 0 = bottom (active player perspective), 1 = right, 2 = top, 3 = left",
+      "items": { "$ref": "#/$defs/player" },
+      "minItems": 3,
+      "maxItems": 4
+    },
+    "active_player_seat": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3,
+      "description": "Seat index of the player whose perspective the screenshot is from (usually 0)"
+    },
+    "pending_action": {
+      "type": ["object", "null"],
+      "description": "Action prompt currently visible (e.g. Pon/Chii/Skip)",
+      "properties": {
+        "available_actions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chii", "pon", "kan",
+                  "riichi", "tsumo", "ron",
+                  "skip", "kyushukyuhai",
+                  "discard"
+                ]
+              },
+              "maka_rating": {
+                "type": ["number", "null"],
+                "description": "Maka AI rating for this action if visible"
+              }
+            },
+            "required": ["type"]
+          }
+        }
+      }
+    },
+    "maka_ratings": {
+      "type": ["object", "null"],
+      "description": "Maka AI tile discard ratings if visible",
+      "properties": {
+        "ratings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tile": { "$ref": "#/$defs/tile" },
+              "rating": {
+                "type": "number",
+                "description": "Maka rating value"
+              },
+              "is_selected": {
+                "type": "boolean",
+                "description": "Whether this tile was the action taken"
+              }
+            },
+            "required": ["tile", "rating"]
+          }
+        }
+      }
+    }
+  },
+  "required": ["match", "round", "players"],
+  "$defs": {
+    "tile": {
+      "type": "string",
+      "description": "Tile in shorthand notation: number+suit (1m-9m, 1p-9p, 1s-9s, 1z-7z) where m=man/characters, p=pin/circles, s=sou/bamboo, z=honors (1z=east,2z=south,3z=west,4z=north,5z=haku,6z=hatsu,7z=chun). Red fives use 0 (0m, 0p, 0s). Use '?' for unidentifiable tiles.",
+      "pattern": "^([0-9][mps]|[1-7]z|\\?)$"
+    },
+    "player": {
+      "type": "object",
+      "properties": {
+        "seat": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3,
+          "description": "Seat position: 0=bottom, 1=right, 2=top, 3=left"
+        },
+        "name": {
+          "type": ["string", "null"],
+          "description": "Player name if visible"
+        },
+        "score": {
+          "type": ["integer", "null"],
+          "description": "Player's current score"
+        },
+        "seat_wind": {
+          "type": ["string", "null"],
+          "enum": ["east", "south", "west", "north", null],
+          "description": "This player's seat wind"
+        },
+        "is_riichi": {
+          "type": "boolean",
+          "description": "Whether this player has declared riichi"
+        },
+        "is_dealer": {
+          "type": "boolean",
+          "description": "Whether this player is the dealer (east)"
+        },
+        "hand": {
+          "type": ["array", "null"],
+          "description": "Tiles in hand (left to right). null if not visible.",
+          "items": { "$ref": "#/$defs/tile" }
+        },
+        "drawn_tile": {
+          "type": ["string", "null"],
+          "description": "The drawn tile (separated from hand) if visible",
+          "$ref": "#/$defs/tile"
+        },
+        "discards": {
+          "type": "array",
+          "description": "Tiles in discard pond, in order",
+          "items": {
+            "type": "object",
+            "properties": {
+              "tile": { "$ref": "#/$defs/tile" },
+              "is_tsumogiri": {
+                "type": "boolean",
+                "description": "Whether this was a tsumogiri (drawn and immediately discarded)"
+              },
+              "is_riichi_declaration": {
+                "type": "boolean",
+                "description": "Whether this discard declared riichi (shown sideways)"
+              },
+              "was_called": {
+                "type": "boolean",
+                "description": "Whether this tile was called by another player"
+              }
+            },
+            "required": ["tile"]
+          }
+        },
+        "calls": {
+          "type": "array",
+          "description": "Called/melded tile groups",
+          "items": {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "chii", "pon",
+                  "open_kan", "closed_kan", "added_kan"
+                ]
+              },
+              "tiles": {
+                "type": "array",
+                "items": { "$ref": "#/$defs/tile" },
+                "description": "Tiles in this meld"
+              },
+              "called_from": {
+                "type": ["string", "null"],
+                "enum": ["left", "across", "right", null],
+                "description": "Relative position the tile was called from"
+              }
+            },
+            "required": ["type", "tiles"]
+          }
+        }
+      },
+      "required": ["seat"]
+    }
+  }
+}
