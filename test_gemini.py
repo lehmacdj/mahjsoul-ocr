@@ -2,24 +2,28 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "google-generativeai>=0.8",
+#     "google-genai>=1.0",
+#     "python-dotenv>=1.0",
 # ]
 # ///
-"""Test Mahjong Soul OCR using Gemini Flash 3.0."""
+"""Test Mahjong Soul OCR using Gemini Flash."""
 
 import json
 import sys
 from pathlib import Path
 
-import google.generativeai as genai
+from dotenv import load_dotenv
+from google import genai
+from google.genai import types
 
+load_dotenv(Path(__file__).parent / ".env")
 
 SCHEMA_PATH = Path(__file__).parent / "schema.json"
 SAMPLE_DIR = Path(__file__).parent / "sample-images"
 
-PROMPT = """\
+PROMPT_TEMPLATE = """\
 You are analyzing a Mahjong Soul (Majsoul) screenshot. Extract ALL \
-visible game state into the JSON schema provided below.
+visible game state as JSON matching the schema below.
 
 TILE NOTATION:
 - Man/Characters: 1m-9m (red five = 0m)
@@ -41,40 +45,205 @@ left is seat 3
 - Read scores from the center display
 - Note any Maka AI ratings (small numbers on/near tiles)
 - Note any pending actions (Pon/Chii/Kan/Ron/Tsumo/Skip buttons)
+- Use empty string "" for nullable fields that are not visible
 
-Return ONLY valid JSON matching this schema (no markdown, no \
-explanation):
-
+JSON SCHEMA:
 {schema}
 """
 
+# Tile type inlined (no $ref support in Gemini response_schema)
+TILE_SCHEMA = {"type": "STRING", "description": "Tile shorthand"}
 
-def run_gemini(image_path: Path, schema: dict) -> dict:
+DISCARD_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "tile": TILE_SCHEMA,
+        "is_tsumogiri": {"type": "BOOLEAN"},
+        "is_riichi_declaration": {"type": "BOOLEAN"},
+        "was_called": {"type": "BOOLEAN"},
+    },
+    "required": ["tile"],
+}
+
+CALL_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "type": {
+            "type": "STRING",
+            "enum": [
+                "chii", "pon",
+                "open_kan", "closed_kan", "added_kan",
+            ],
+        },
+        "tiles": {
+            "type": "ARRAY",
+            "items": TILE_SCHEMA,
+        },
+        "called_from": {
+            "type": "STRING",
+            "enum": ["left", "across", "right", "unknown"],
+        },
+    },
+    "required": ["type", "tiles"],
+}
+
+ACTION_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "type": {
+            "type": "STRING",
+            "enum": [
+                "chii", "pon", "kan",
+                "riichi", "tsumo", "ron",
+                "skip", "kyushukyuhai", "discard",
+            ],
+        },
+        "maka_rating": {"type": "NUMBER"},
+    },
+    "required": ["type"],
+}
+
+MAKA_RATING_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "tile": TILE_SCHEMA,
+        "rating": {"type": "NUMBER"},
+        "is_selected": {"type": "BOOLEAN"},
+    },
+    "required": ["tile", "rating"],
+}
+
+PLAYER_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "seat": {"type": "INTEGER"},
+        "name": {"type": "STRING"},
+        "score": {"type": "INTEGER"},
+        "seat_wind": {
+            "type": "STRING",
+            "enum": [
+                "east", "south", "west", "north", "unknown",
+            ],
+        },
+        "is_riichi": {"type": "BOOLEAN"},
+        "is_dealer": {"type": "BOOLEAN"},
+        "hand": {
+            "type": "ARRAY",
+            "items": TILE_SCHEMA,
+        },
+        "drawn_tile": TILE_SCHEMA,
+        "discards": {
+            "type": "ARRAY",
+            "items": DISCARD_SCHEMA,
+        },
+        "calls": {
+            "type": "ARRAY",
+            "items": CALL_SCHEMA,
+        },
+    },
+    "required": ["seat"],
+}
+
+# Gemini-compatible response schema (no $ref, no nullable unions,
+# enum values are all strings, types are uppercase)
+GEMINI_RESPONSE_SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "match": {
+            "type": "OBJECT",
+            "properties": {
+                "player_count": {
+                    "type": "INTEGER",
+                    "description": "3 or 4",
+                },
+                "mode": {
+                    "type": "STRING",
+                    "enum": ["east", "south"],
+                },
+                "room": {"type": "STRING"},
+            },
+            "required": ["player_count", "mode"],
+        },
+        "round": {
+            "type": "OBJECT",
+            "properties": {
+                "wind": {
+                    "type": "STRING",
+                    "enum": [
+                        "east", "south", "west", "north",
+                    ],
+                },
+                "number": {"type": "INTEGER"},
+                "repeat": {"type": "INTEGER"},
+                "riichi_bets": {"type": "INTEGER"},
+                "tiles_remaining": {"type": "INTEGER"},
+                "turn": {"type": "INTEGER"},
+            },
+            "required": ["wind", "number"],
+        },
+        "dora_indicators": {
+            "type": "ARRAY",
+            "items": TILE_SCHEMA,
+        },
+        "players": {
+            "type": "ARRAY",
+            "items": PLAYER_SCHEMA,
+        },
+        "active_player_seat": {"type": "INTEGER"},
+        "pending_action": {
+            "type": "OBJECT",
+            "properties": {
+                "available_actions": {
+                    "type": "ARRAY",
+                    "items": ACTION_SCHEMA,
+                },
+            },
+        },
+        "maka_ratings": {
+            "type": "OBJECT",
+            "properties": {
+                "ratings": {
+                    "type": "ARRAY",
+                    "items": MAKA_RATING_SCHEMA,
+                },
+            },
+        },
+    },
+    "required": ["match", "round", "players"],
+}
+
+
+def run_gemini(
+    client: genai.Client, image_path: Path, full_schema: dict
+) -> dict:
     """Send an image to Gemini Flash and parse the response."""
-    prompt = PROMPT.format(schema=json.dumps(schema, indent=2))
-
-    model = genai.GenerativeModel("gemini-2.0-flash")
-
-    img = genai.upload_file(str(image_path))
+    prompt = PROMPT_TEMPLATE.format(
+        schema=json.dumps(full_schema, indent=2)
+    )
 
     print(f"\n{'='*60}")
     print(f"Processing: {image_path.name}")
     print(f"{'='*60}")
 
-    response = model.generate_content([prompt, img])
+    img_bytes = image_path.read_bytes()
+    response = client.models.generate_content(
+        model="gemini-3-flash-preview",
+        contents=[
+            prompt,
+            types.Part.from_bytes(
+                data=img_bytes,
+                mime_type="image/png",
+            ),
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=GEMINI_RESPONSE_SCHEMA,
+        ),
+    )
     raw = response.text.strip()
 
-    # Strip markdown code fences if present
-    if raw.startswith("```"):
-        lines = raw.split("\n")
-        lines = lines[1:]
-        if lines and lines[-1].strip() == "```":
-            lines = lines[:-1]
-        raw = "\n".join(lines)
-
     try:
-        parsed = json.loads(raw)
-        return parsed
+        return json.loads(raw)
     except json.JSONDecodeError as e:
         print(f"JSON parse error: {e}")
         print(f"Raw output:\n{raw[:2000]}")
@@ -164,11 +333,15 @@ def print_summary(data: dict, image_name: str):
                     " <-- SELECTED"
                     if mr.get("is_selected") else ""
                 )
-                print(f"    {mr['tile']}: {mr['rating']}{sel}")
+                print(
+                    f"    {mr['tile']}: {mr['rating']}{sel}"
+                )
 
 
 def main():
-    schema = json.loads(SCHEMA_PATH.read_text())
+    # Client auto-picks up GEMINI_API_KEY from env
+    client = genai.Client()
+    full_schema = json.loads(SCHEMA_PATH.read_text())
 
     images = sys.argv[1:] if len(sys.argv) > 1 else [
         "IMG_0919.PNG", "IMG_0917.PNG"
@@ -181,7 +354,7 @@ def main():
             print(f"Image not found: {img_path}")
             continue
 
-        data = run_gemini(img_path, schema)
+        data = run_gemini(client, img_path, full_schema)
         results[img_name] = data
         print_summary(data, img_name)
 
