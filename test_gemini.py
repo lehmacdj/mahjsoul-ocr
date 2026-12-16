@@ -9,14 +9,44 @@
 """Test Mahjong Soul OCR using Gemini Flash."""
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
 
-from dotenv import load_dotenv
+from dotenv import dotenv_values
 from google import genai
 from google.genai import types
 
-load_dotenv(Path(__file__).parent / ".env")
+
+def load_env_tpl(path: Path) -> None:
+    """Set unset variables from an env file whose op:// values are 1Password
+    secret references, which are read with the 1Password CLI."""
+    for key, value in dotenv_values(path).items():
+        if not value or os.environ.get(key):
+            continue
+        if value.startswith("op://"):
+            try:
+                proc = subprocess.run(
+                    ["op", "read", "--no-newline", value],
+                    capture_output=True,
+                    text=True,
+                )
+            except FileNotFoundError:
+                raise SystemExit(
+                    f"{key} is stored in 1Password, but the 1Password CLI (op) "
+                    "is not installed"
+                ) from None
+            if proc.returncode != 0:
+                raise SystemExit(
+                    f"The 1Password CLI could not read {key} ({value}): "
+                    f"{proc.stderr.strip()}"
+                )
+            value = proc.stdout
+        os.environ[key] = value
+
+
+load_env_tpl(Path(__file__).parent / ".env.tpl")
 
 SCHEMA_PATH = Path(__file__).parent / "schema.json"
 SAMPLE_DIR = Path(__file__).parent / "sample-images"

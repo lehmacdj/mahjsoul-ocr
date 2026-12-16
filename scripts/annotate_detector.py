@@ -29,7 +29,9 @@ from __future__ import annotations
 import argparse
 import json
 import mimetypes
+import os
 from pathlib import Path
+import subprocess
 
 CLASS_NAMES = (
     "hand_bottom",
@@ -239,6 +241,35 @@ def append_jsonl(path: Path, row: dict) -> None:
         f.write(json.dumps(row, ensure_ascii=True) + "\n")
 
 
+def load_env_tpl(path: Path) -> None:
+    """Set unset variables from an env file whose op:// values are 1Password
+    secret references, which are read with the 1Password CLI."""
+    from dotenv import dotenv_values
+
+    for key, value in dotenv_values(path).items():
+        if not value or os.environ.get(key):
+            continue
+        if value.startswith("op://"):
+            try:
+                proc = subprocess.run(
+                    ["op", "read", "--no-newline", value],
+                    capture_output=True,
+                    text=True,
+                )
+            except FileNotFoundError:
+                raise SystemExit(
+                    f"{key} is stored in 1Password, but the 1Password CLI (op) "
+                    "is not installed"
+                ) from None
+            if proc.returncode != 0:
+                raise SystemExit(
+                    f"The 1Password CLI could not read {key} ({value}): "
+                    f"{proc.stderr.strip()}"
+                )
+            value = proc.stdout
+        os.environ[key] = value
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Bootstrap detector region annotations with Gemini"
@@ -251,9 +282,7 @@ def main() -> int:
     if not args.image_dir.exists() or not args.image_dir.is_dir():
         raise SystemExit(f"image_dir does not exist or is not a directory: {args.image_dir}")
 
-    from dotenv import load_dotenv
-
-    load_dotenv(Path(__file__).resolve().parent.parent / ".env")
+    load_env_tpl(Path(__file__).resolve().parent.parent / ".env.tpl")
 
     from google import genai
 
