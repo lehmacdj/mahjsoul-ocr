@@ -53,10 +53,10 @@ Useful long-term references for retraining/validation:
 - `schema.json`: output contract
 - `sample-images/`: local screenshot examples
 - `test_gemini.py`: baseline reference script
-- `.beads/`: execution plan and status tracking
+- `PLAN.md`: open work, by phase
 
-Execution-oriented details are intentionally tracked in beads (epic:
-`mahjsoul-ocr-r3e`) rather than duplicated in this README.
+Execution-oriented details are intentionally tracked in `PLAN.md` rather than
+duplicated in this README.
 
 ## Future Extensions
 
